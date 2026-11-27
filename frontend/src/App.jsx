@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import ChatWindow from "./components/ChatWindow";
-import AdminDocuments from "./components/AdminDocuments";
 import DocumentLibrary from "./components/DocumentLibrary";
-import { getApiBaseUrl, isDemoMode, sendChatMessage } from "./services/chatService";
+import { sendChatMessage } from "./services/chatService";
+import AccountGate from "./components/AccountGate";
+import PersonalSpace from "./components/PersonalSpace";
+import { ACCOUNT_TOKEN_KEY, getCurrentUser, logout as logoutAccount } from "./services/accountService";
 import "./App.css";
 
 const STORAGE_KEY = "uniassist-conversations-v1";
-const isAdminRoute = window.location.pathname.replace(/\/$/, "") === "/admin";
+const conversationStorageKey = (userId) => `${STORAGE_KEY}-user-${userId}`;
 
 function makeId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -21,9 +23,9 @@ function createConversation() {
   };
 }
 
-function loadConversations() {
+function loadConversations(key = STORAGE_KEY) {
   try {
-    const saved = localStorage.getItem(STORAGE_KEY);
+    const saved = localStorage.getItem(key);
     if (!saved) return null;
     const parsed = JSON.parse(saved);
     if (!Array.isArray(parsed) || parsed.length === 0) return null;
@@ -36,15 +38,16 @@ function loadConversations() {
 }
 
 function App() {
-  const [conversations, setConversations] = useState(() => loadConversations() || [createConversation()]);
-  const [activeConversationId, setActiveConversationId] = useState(() => {
-    const saved = loadConversations();
-    return saved?.[0]?.id || null;
-  });
+  const [conversations, setConversations] = useState([createConversation()]);
+  const [activeConversationId, setActiveConversationId] = useState(null);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState("");
   const [activeTab, setActiveTab] = useState("chat");
+  const [authToken, setAuthToken] = useState(() => localStorage.getItem(ACCOUNT_TOKEN_KEY) || "");
+  const [user, setUser] = useState(null);
+  const [userConversationsLoaded, setUserConversationsLoaded] = useState(false);
+  const [authChecking, setAuthChecking] = useState(Boolean(localStorage.getItem(ACCOUNT_TOKEN_KEY)));
   const abortRef = useRef(null);
 
   const activeConversation = useMemo(
@@ -58,14 +61,57 @@ function App() {
   }, [activeConversationId, conversations]);
 
   useEffect(() => {
+    if (!user?.id) { setUserConversationsLoaded(false); return; }
+    const saved = loadConversations(conversationStorageKey(user.id));
+    const next = saved?.length ? saved : [createConversation()];
+    setConversations(next);
+    setActiveConversationId(next[0].id);
+    setUserConversationsLoaded(true);
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!user?.id || !userConversationsLoaded) return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(conversations));
+      localStorage.setItem(conversationStorageKey(user.id), JSON.stringify(conversations));
     } catch {
       setNotice("Không thể lưu lịch sử vào trình duyệt. Bạn vẫn có thể tiếp tục sử dụng phiên hiện tại.");
     }
-  }, [conversations]);
+  }, [conversations, user?.id, userConversationsLoaded]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  useEffect(() => {
+    if (window.location.pathname.replace(/\/$/, "") === "/admin") {
+      window.history.replaceState({}, "", "/");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authToken) { setAuthChecking(false); return; }
+    getCurrentUser(authToken).then(setUser).catch(() => {
+      localStorage.removeItem(ACCOUNT_TOKEN_KEY);
+      setAuthToken("");
+      setUser(null);
+    }).finally(() => setAuthChecking(false));
+  }, [authToken]);
+
+  function handleAuthenticated(result) {
+    localStorage.setItem(ACCOUNT_TOKEN_KEY, result.access_token);
+    setAuthToken(result.access_token);
+    setUser(result.user);
+    setUserConversationsLoaded(false);
+    setAuthChecking(false);
+  }
+
+  async function signOut() {
+    try { await logoutAccount(authToken); } catch { /* Local sign-out still clears this device. */ }
+    localStorage.removeItem(ACCOUNT_TOKEN_KEY);
+    setAuthToken(""); setUser(null); setUserConversationsLoaded(false); setActiveTab("chat");
+    const fresh = [createConversation()];
+    setConversations(fresh); setActiveConversationId(fresh[0].id);
+  }
+
+  function handleProfileSaved(nextUser) { setUser(nextUser); }
 
   function updateConversation(id, updater) {
     setConversations((old) => old.map((conversation) =>
@@ -150,7 +196,6 @@ function App() {
         text: result.answer,
         citations: result.citations || [],
         insufficientEvidence: result.insufficientEvidence,
-        demo: result.demo,
         createdAt: Date.now(),
       };
       updateConversation(conversationId, (conversation) => ({
@@ -185,9 +230,8 @@ function App() {
     sendMessage();
   }
 
-  if (isAdminRoute) {
-    return <div className="admin-standalone"><a href="/" className="admin-back-link">← Về trang người dùng</a><AdminDocuments /></div>;
-  }
+  if (authChecking) return <main className="account-page"><p>Đang kiểm tra phiên đăng nhập…</p></main>;
+  if (!authToken || !user) return <AccountGate onAuthenticated={handleAuthenticated} />;
 
   return (
     <div className="app-shell">
@@ -196,7 +240,7 @@ function App() {
           <div className="brand-icon">U</div>
           <div>
             <div className="brand-name">UniAssist</div>
-            <div className="brand-caption">STUDENT AI ASSISTANT</div>
+            <div className="brand-caption">TRỢ LÝ HỌC VỤ CÁ NHÂN</div>
           </div>
         </div>
 
@@ -204,12 +248,15 @@ function App() {
           <span>＋</span> Cuộc trò chuyện mới
         </button>
 
-        <div className="sidebar-label">KHÔNG GIAN LÀM VIỆC</div>
+        <div className="sidebar-label">KHÔNG GIAN HỌC TẬP</div>
         <button className={`nav-item ${activeTab === "chat" ? "selected" : ""}`} onClick={() => setActiveTab("chat")}>
-          <span>▤</span> Trợ lý sinh viên
+          <span>▤</span> Hỏi đáp học vụ
         </button>
         <button className={`nav-item ${activeTab === "documents" ? "selected" : ""}`} onClick={() => setActiveTab("documents")}>
-          <span>▧</span> Đọc tài liệu PDF
+          <span>▧</span> Tài liệu trường
+        </button>
+        <button className={`nav-item ${activeTab === "personal" ? "selected" : ""}`} onClick={() => setActiveTab("personal")}>
+          <span>◎</span> Không gian của tôi
         </button>
 
         <div className="sidebar-label history-label">GẦN ĐÂY</div>
@@ -226,26 +273,25 @@ function App() {
 
         <div className="sidebar-bottom">
           <div className="avatar">SV</div>
-          <div className="profile-text"><strong>Sinh viên</strong><span>UniAssist AI</span></div>
-          <span className="profile-more">⋯</span>
+          <div className="profile-text"><strong>{user.email}</strong><span>{user.faculty || "Sinh viên"}</span></div>
         </div>
       </aside>
 
       <main className="main-panel">
         <header className="topbar">
           <div>
-            <div className="breadcrumb">Không gian học tập / {activeTab === "documents" ? "Tài liệu tham khảo" : "Trợ lý AI"}</div>
-            <h1>{activeTab === "documents" ? "Đọc tài liệu PDF" : "Trợ lý sinh viên"}</h1>
+            <div className="breadcrumb">UniAssist / {activeTab === "documents" ? "Tài liệu trường" : activeTab === "personal" ? "Không gian của tôi" : "Hỏi đáp học vụ"}</div>
+            <h1>{activeTab === "documents" ? "Tài liệu trường" : activeTab === "personal" ? "Không gian của tôi" : "Hỏi đáp học vụ"}</h1>
           </div>
-          <div className="connection-status">
-            <span className={`status-dot ${isDemoMode() ? "demo-dot" : "api-dot"}`} />
-            {isDemoMode() ? "Chế độ demo" : `API: ${getApiBaseUrl()}`}
+          <div className="user-menu">
+            <span title={user.email}>{user.email}</span>
+            <button className="topbar-sign-out" onClick={signOut}>Đăng xuất</button>
           </div>
         </header>
 
         {notice && <div className="app-notice" role="status">{notice}<button onClick={() => setNotice("")} aria-label="Đóng thông báo">×</button></div>}
 
-        {activeTab === "documents" ? <DocumentLibrary /> : <ChatWindow
+        {activeTab === "documents" ? <DocumentLibrary /> : activeTab === "personal" ? <PersonalSpace token={authToken} user={user} onProfileSaved={handleProfileSaved} /> : <ChatWindow
           messages={messages}
           input={input}
           setInput={setInput}

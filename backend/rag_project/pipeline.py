@@ -1,10 +1,19 @@
 from pathlib import Path
+from functools import wraps
 import json
 import os
 import shutil
 from dotenv import load_dotenv
 from .ingest import build_chunks
-from .indexing_lock import INDEX_LOCK
+from .indexing_lock import INDEX_LOCK, PIPELINE_LOCK
+
+
+def _serialized_pipeline(function):
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        with PIPELINE_LOCK:
+            return function(*args, **kwargs)
+    return wrapped
 from .indexing import build_indexes
 
 
@@ -39,6 +48,7 @@ def _replace_active_index_unlocked(staged: list[tuple[Path, Path]], backup_dir: 
         raise
 
 
+@_serialized_pipeline
 def main():
     base = Path(__file__).resolve().parents[1]
     load_dotenv(base / ".env", override=False)

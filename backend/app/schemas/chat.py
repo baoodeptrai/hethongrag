@@ -27,6 +27,9 @@ class ChatRequest(BaseModel):
 
 class CitationItem(BaseModel):
     doc_name: str = Field(..., description="Tên tệp tài liệu gốc")
+    file_name: Optional[str] = Field(None, description="Mã file dùng nội bộ cho tài liệu riêng")
+    url: Optional[str] = Field(None, description="Liên kết nguồn web công khai")
+    is_private: bool = Field(False, description="Nguồn thuộc không gian riêng của sinh viên")
     page_number: Optional[int] = Field(None, description="Số trang chứa nội dung")
     chapter: Optional[str] = Field(None, description="Tên hoặc số chương")
     article: Optional[str] = Field(None, description="Tên hoặc số điều quy chế")

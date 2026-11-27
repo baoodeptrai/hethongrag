@@ -5,6 +5,18 @@ Cách chạy:
     python run.py
 """
 
+import os
+import sys
+
+# The Windows console may default to cp1252, which cannot print the startup
+# banner (or Vietnamese log messages). Configure UTF-8 before starting Uvicorn
+# so the API does not exit before it binds its port.
+os.environ["PYTHONIOENCODING"] = "utf-8"
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 import uvicorn
 from app.core.config import settings
 

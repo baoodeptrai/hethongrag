@@ -2,6 +2,7 @@ from __future__ import annotations
 import re, json, hashlib
 from pathlib import Path
 from typing import Any
+from .web_bundle import parse_pages
 
 TOKEN_RE = re.compile(r"\w+|[^\w\s]", re.UNICODE)
 HEADER_RE = re.compile(r"^(Chương\s+[IVXLCDM0-9]+\b.*|Điều\s+\d+\b.*|Khoản\s+\d+\b.*)$", re.I)
@@ -34,6 +35,17 @@ def read_document(path: Path) -> list[dict[str, Any]]:
         for table in doc.tables:
             text += "\n" + "\n".join(" | ".join(c.text.strip() for c in row.cells) for row in table.rows)
         pages.append({"page_number": None, "text": clean(text)})
+    elif suffix == ".txt":
+        raw_text = path.read_text(encoding="utf-8")
+        bundled_pages = parse_pages(raw_text)
+        if bundled_pages:
+            pages.extend({"page_number": page.get("page_number"), "text": clean(page["text"]), "source_url": page["url"], "title": page["title"]} for page in bundled_pages)
+        else:
+            lines = raw_text.split("\n", 3)
+            if len(lines) > 3 and lines[1].startswith("https://"):
+                pages.append({"page_number": None, "text": clean(lines[3]), "source_url": lines[1].strip(), "title": lines[0].strip()})
+            else:
+                pages.append({"page_number": None, "text": clean(raw_text)})
     else:
         raise ValueError(f"Unsupported file type: {suffix}")
     return pages
@@ -58,7 +70,8 @@ def split_sections(text: str) -> list[dict[str, Any]]:
 
 
 def chunk_section(section: dict[str, Any], doc_name: str, page_number: int | None,
-                  max_tokens: int = 600, overlap: int = 80) -> list[dict[str, Any]]:
+                  max_tokens: int = 600, overlap: int = 80,
+                  source_url: str | None = None) -> list[dict[str, Any]]:
     words = TOKEN_RE.findall(section["text"])
     if not words: return []
     stride = max(1, max_tokens - overlap)
@@ -67,7 +80,7 @@ def chunk_section(section: dict[str, Any], doc_name: str, page_number: int | Non
         part = words[start:start + max_tokens]
         if not part: break
         text = " ".join(part)
-        seed = f"{doc_name}|{page_number}|{section.get('chapter')}|{section.get('article')}|{section.get('clause')}|{start}|{text}"
+        seed = f"{doc_name}|{page_number}|{source_url or ''}|{section.get('chapter')}|{section.get('article')}|{section.get('clause')}|{start}|{text}"
         out.append({"chunk_id": hashlib.sha1(seed.encode("utf-8")).hexdigest()[:16],
                     "doc_name": doc_name, "page_number": page_number,
                     "chapter": section.get("chapter"), "article": section.get("article"),
@@ -77,7 +90,7 @@ def chunk_section(section: dict[str, Any], doc_name: str, page_number: int | Non
 
 
 def build_chunks(raw_dir: Path, output: Path, max_tokens=600, overlap=80) -> dict[str, Any]:
-    files = sorted(p for p in raw_dir.rglob("*") if p.is_file() and p.suffix.lower() in {".pdf", ".docx"})
+    files = sorted(p for p in raw_dir.rglob("*") if p.is_file() and p.suffix.lower() in {".pdf", ".docx", ".txt"})
     registry_path = raw_dir.parent / "document_registry.json"
     try:
         registry = json.loads(registry_path.read_text(encoding="utf-8")) if registry_path.exists() else {}
@@ -90,15 +103,19 @@ def build_chunks(raw_dir: Path, output: Path, max_tokens=600, overlap=80) -> dic
     for path in files:
         try:
             pages = read_document(path); page_count += len(pages)
-            normalized_text = re.sub(r"\s+", " ", " ".join(p["text"] for p in pages)).strip().casefold()
-            content_hash = hashlib.sha256(normalized_text.encode("utf-8")).hexdigest()
-            if content_hash in seen_content:
-                duplicates.append({"file": path.name, "duplicate_of": seen_content[content_hash], "content_sha256": content_hash})
-                continue
-            seen_content[content_hash] = path.name
             document_metadata = registry.get(path.name, {})
             if not isinstance(document_metadata, dict):
                 document_metadata = {}
+            if path.name.startswith("private-u") and document_metadata.get("user_id") is None:
+                raise ValueError("Thiếu chủ sở hữu của tài liệu riêng; không đưa file vào index.")
+            normalized_text = re.sub(r"\s+", " ", " ".join(p["text"] for p in pages)).strip().casefold()
+            content_hash = hashlib.sha256(normalized_text.encode("utf-8")).hexdigest()
+            scope = json.dumps({key: document_metadata.get(key) for key in ("user_id", "faculty", "major", "cohort")}, sort_keys=True)
+            dedupe_key = hashlib.sha256(f"{content_hash}|{scope}".encode("utf-8")).hexdigest()
+            if dedupe_key in seen_content:
+                duplicates.append({"file": path.name, "duplicate_of": seen_content[dedupe_key], "content_sha256": content_hash})
+                continue
+            seen_content[dedupe_key] = path.name
             context = {"chapter": None, "article": None, "clause": None}
             for page in pages:
                 sections = split_sections(page["text"])
@@ -112,12 +129,14 @@ def build_chunks(raw_dir: Path, output: Path, max_tokens=600, overlap=80) -> dic
                 if not sections and page["text"]:
                     sections = [{"chapter": None, "article": None, "clause": None, "text": page["text"]}]
                 for section in sections:
-                    rows = chunk_section(section, path.name, page["page_number"], max_tokens, overlap)
+                    rows = chunk_section(section, path.name, page["page_number"], max_tokens, overlap, page.get("source_url"))
                     for row in rows:
                         row.update({
                             key: document_metadata.get(key)
-                            for key in ("category", "document_number", "published_at", "effective_from", "effective_until")
+                            for key in ("category", "document_number", "published_at", "effective_from", "effective_until", "faculty", "major", "cohort", "user_id")
                         })
+                        row["source_url"] = page.get("source_url") or document_metadata.get("source_url")
+                        row["title"] = page.get("title") or document_metadata.get("title")
                     chunks.extend(rows)
         except Exception as exc:
             errors.append({"file": path.name, "error": str(exc)})

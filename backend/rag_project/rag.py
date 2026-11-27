@@ -34,6 +34,19 @@ def _is_current_chunk(chunk: dict[str, Any], today: date | None = None) -> bool:
     return not ((start and today < start) or (end and today > end))
 
 
+def _matches_audience(chunk: dict[str, Any], audience: dict[str, str] | None) -> bool:
+    if not audience:
+        return True
+    owner = chunk.get("user_id")
+    if owner is not None and str(owner) != str(audience.get("user_id") or ""):
+        return False
+    for key in ("faculty", "major", "cohort"):
+        required = str(chunk.get(key) or "").strip()
+        if required and required.casefold() != str(audience.get(key) or "").strip().casefold():
+            return False
+    return True
+
+
 @lru_cache(maxsize=2)
 def _embedding_model(model_name: str):
     from sentence_transformers import SentenceTransformer
@@ -41,13 +54,15 @@ def _embedding_model(model_name: str):
 
 
 def hybrid_search(query: str, bm25_path: Path, qdrant_path: Path, model_name: str,
-                  top_k: int = 5, rrf_k: int = 60) -> tuple[list[dict[str, Any]], float]:
+                  top_k: int = 5, rrf_k: int = 60,
+                  audience: dict[str, str] | None = None) -> tuple[list[dict[str, Any]], float]:
     with INDEX_LOCK:
-        return _hybrid_search_unlocked(query, bm25_path, qdrant_path, model_name, top_k, rrf_k)
+        return _hybrid_search_unlocked(query, bm25_path, qdrant_path, model_name, top_k, rrf_k, audience)
 
 
 def _hybrid_search_unlocked(query: str, bm25_path: Path, qdrant_path: Path, model_name: str,
-                            top_k: int, rrf_k: int) -> tuple[list[dict[str, Any]], float]:
+                            top_k: int, rrf_k: int,
+                            audience: dict[str, str] | None = None) -> tuple[list[dict[str, Any]], float]:
     metadata_path = bm25_path.parent / "index_metadata.json"
     if not metadata_path.exists():
         raise RuntimeError("Thiếu metadata của index; hãy dựng lại chỉ mục để xác nhận model embedding.")
@@ -59,7 +74,7 @@ def _hybrid_search_unlocked(query: str, bm25_path: Path, qdrant_path: Path, mode
         raise RuntimeError("EMBEDDING_MODEL không khớp với model đã dùng để lập chỉ mục; hãy dựng lại chỉ mục.")
     with bm25_path.open("rb") as f: chunks, bm25 = pickle.load(f)
     if not chunks or bm25 is None or not query.strip(): return [], 0.0
-    valid_indices = {i for i, chunk in enumerate(chunks) if _is_current_chunk(chunk)}
+    valid_indices = {i for i, chunk in enumerate(chunks) if _is_current_chunk(chunk) and _matches_audience(chunk, audience)}
     if not valid_indices: return [], 0.0
     bm_scores = bm25.get_scores(_tokens(query))
     bm_order = sorted(valid_indices, key=lambda i: float(bm_scores[i]), reverse=True)
@@ -74,7 +89,7 @@ def _hybrid_search_unlocked(query: str, bm25_path: Path, qdrant_path: Path, mode
     try:
         if not client.collection_exists("rag_chunks"):
             raise RuntimeError("Vector DB không có collection rag_chunks. Hãy dựng lại chỉ mục.")
-        hits = client.query_points(collection_name="rag_chunks", query=qvec, limit=max(top_k*20, 100)).points
+        hits = client.query_points(collection_name="rag_chunks", query=qvec, limit=max(top_k*100, 1000)).points
         ids = {c["chunk_id"]: i for i, c in enumerate(chunks) if i in valid_indices}
         for hit in hits:
             idx = ids.get((hit.payload or {}).get("chunk_id"))
@@ -124,6 +139,9 @@ def _call_local_model(model: str, messages: list[dict[str, str]], num_predict: i
     }, ensure_ascii=False).encode()
     # Use Ollama's native chat endpoint because `think` is a native Ollama API
     # option; the OpenAI-compatible endpoint does not document this field.
+    # LLM_BASE_URL may be copied from an OpenAI-compatible Ollama example
+    # ending in /v1. This code uses Ollama's native API, so target the host root
+    # instead of accidentally requesting /v1/api/chat.
     local_api = f"{parsed.scheme}://{parsed.netloc}/api/chat"
     req = urllib.request.Request(local_api, data=body, headers={"Content-Type": "application/json"})
     timeout_seconds = float(os.getenv("LLM_TIMEOUT", "0"))
@@ -138,7 +156,7 @@ def _call_local_model(model: str, messages: list[dict[str, str]], num_predict: i
 def _call_llm(query: str, chunks: list[dict[str, Any]], intent: str = "unknown") -> str:
     model = os.getenv("LLM_MODEL", "").strip()
     context_count = max(1, int(os.getenv("ANSWER_CONTEXT_CHUNKS", "5")))
-    context = "\n\n".join(f"[{c['chunk_id']}] {c['doc_name']} | trang={c.get('page_number')} | {c.get('chapter')} | {c.get('article')} | {c.get('clause')}\n{c['text'][:1800]}" for c in chunks[:context_count])
+    context = "\n\n".join(f"[{c['chunk_id']}] {c.get('title') or c['doc_name']} | nguồn={c.get('source_url') or 'tài liệu'} | trang={c.get('page_number')} | {c.get('chapter')} | {c.get('article')} | {c.get('clause')}\n{c['text'][:1800]}" for c in chunks[:context_count])
     prompt = (f"Ý ĐỊNH ĐÃ PHÂN LOẠI: {intent}\n"
               "NGỮ CẢNH (chỉ dùng làm nguồn dữ kiện):\n"
               f"{context}\n\nCÂU HỎI: {query}")
@@ -151,15 +169,16 @@ def _call_llm(query: str, chunks: list[dict[str, Any]], intent: str = "unknown")
     raw = _call_local_model(model, [
         {"role": "system", "content": (
             "Bạn trả lời câu hỏi về quy chế sinh viên bằng tiếng Việt. "
-            "Đọc toàn bộ câu hỏi và các đoạn nguồn trước khi trả lời. Trả lời cụ thể, đủ thông tin liên quan; "
-            "không giới hạn ở một câu hoặc một ý. Với câu hỏi giải thích/cách làm, nêu lần lượt các bước, "
-            "điều kiện, thời hạn, giấy tờ và ngoại lệ nếu tài liệu có đề cập. Câu hỏi nhiều ý thì dùng gạch đầu dòng "
-            "hoặc đánh số. Chỉ dùng dữ kiện trong nguồn, không tự bổ sung kiến thức ngoài tài liệu. "
-            "Nếu nguồn chỉ trả lời được một phần, hãy trả lời phần có căn cứ rồi nói rõ phần nào chưa có thông tin; "
-            "đừng từ chối toàn bộ câu hỏi chỉ vì thiếu một chi tiết. Nêu tên tài liệu/điều khoản khi hữu ích."
+            "Đọc toàn bộ câu hỏi và tất cả đoạn nguồn trước khi trả lời. Trả lời trực tiếp, đầy đủ các ý mà câu hỏi yêu cầu; "
+            "không bỏ sót con số, điều kiện, thời hạn, đối tượng, giấy tờ, trình tự, ngoại lệ hoặc trường hợp đặc biệt "
+            "nếu nguồn có nêu. Câu hỏi về quy trình thì trình bày theo bước; câu hỏi nhiều ý thì tách ý bằng gạch đầu dòng. "
+            "Với câu hỏi đơn giản, trả lời gọn; với câu hỏi giải thích hoặc nhiều phần, trình bày đủ chi tiết để người đọc "
+            "có thể làm theo. Giữ chính xác các con số và phạm vi áp dụng. Chỉ dùng dữ kiện trong nguồn, không suy đoán "
+            "hay thêm kiến thức ngoài tài liệu. Nếu nguồn chỉ trả lời được một phần, hãy trả lời phần có căn cứ và nói rõ "
+            "phần nào chưa có thông tin; đừng từ chối toàn bộ câu hỏi chỉ vì thiếu một chi tiết."
         )},
         {"role": "user", "content": prompt},
-    ], num_predict=int(os.getenv("ANSWER_MAX_TOKENS", "600")), response_format=schema)
+    ], num_predict=int(os.getenv("ANSWER_MAX_TOKENS", "900")), response_format=schema)
     try:
         answer = json.loads(raw).get("answer", "").strip()
     except (json.JSONDecodeError, AttributeError):
@@ -201,7 +220,7 @@ def _analyze_query(query: str) -> tuple[str, str]:
     return search_query, intent
 
 
-def ask_rag(user_query: str) -> dict[str, Any]:
+def ask_rag(user_query: str, audience: dict[str, str] | None = None) -> dict[str, Any]:
     result = {"answer": NO_EVIDENCE, "citations": [], "confidence_score": 0.0, "retrieved_chunks": []}
     try:
         if not isinstance(user_query, str) or not user_query.strip(): return result
@@ -222,7 +241,7 @@ def ask_rag(user_query: str) -> dict[str, Any]:
                 search_query, intent = user_query, "unknown"
         else:
             search_query, intent = user_query, "unknown"
-        chunks, confidence = hybrid_search(search_query, bm25_path, qdrant_path, embedding_model, top_k)
+        chunks, confidence = hybrid_search(search_query, bm25_path, qdrant_path, embedding_model, top_k, audience=audience)
         if not chunks: return result
         result["retrieved_chunks"] = chunks
         result["confidence_score"] = round(confidence, 4) # internal estimate; not a calibrated probability
@@ -255,7 +274,7 @@ def ask_rag(user_query: str) -> dict[str, Any]:
             "chưa tìm thấy căn cứ",
         ))
         result["citations"] = [] if refused_for_missing_evidence or generation_failed else [
-            {k: c.get(k) for k in ("chunk_id", "doc_name", "page_number", "chapter", "article", "clause")}
+            {k: c.get(k) for k in ("chunk_id", "doc_name", "title", "source_url", "user_id", "page_number", "chapter", "article", "clause")}
             for c in answer_chunks
         ]
         return result

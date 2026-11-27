@@ -10,6 +10,7 @@ from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 from app.api.v1.router import api_router
 from app.schemas.common import HealthResponse
+from app.services.account_service import initialize as initialize_account_store
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -24,8 +25,9 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
+    allow_origin_regex=r"^https?://(localhost|127(?:\.\d{1,3}){3})(:\d+)?$",
     allow_credentials=True,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -59,6 +61,7 @@ app.include_router(api_router, prefix=settings.API_V1_STR)
 @app.on_event("startup")
 async def warm_retrieval_embedding():
     """Load the local embedding model before accepting chat requests."""
+    initialize_account_store()
     try:
         from rag_project.rag import _embedding_model
 

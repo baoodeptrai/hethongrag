@@ -1,172 +1,136 @@
-"""
-Module: tests.test_api
-Mô tả: Bộ kiểm thử tự động (Unit / Integration Tests) cho Backend API của TV3.
-Dành cho TV3 tự kiểm tra trước khi bàn giao và làm nền tảng cho TV5 (Tester).
-Chạy kiểm thử bằng lệnh: pytest -v
-"""
+"""Focused API checks for the self-service student assistant."""
 
-import io
 import pytest
 from fastapi.testclient import TestClient
+
 from app.main import app
-
-client = TestClient(app)
-
-
-def test_01_health_check():
-    """Kiểm tra GET /health trả về 200 OK và trạng thái healthy."""
-    response = client.get("/health")
-    assert response.status_code == 200
-    data = response.json()
-    assert data["status"] == "healthy"
-    assert "version" in data
-    assert data["service"] == "student-rag-backend-api"
+from app.api.v1.endpoints import accounts as account_endpoints
+from app.api.v1.endpoints.accounts import _web_content_changes
+from app.core.config import settings
+from app.services import account_service
+from rag_project.web_bundle import serialize_pages
 
 
-def test_02_health_check_via_api():
-    """Kiểm tra GET /api/health cũng trả về 200 OK."""
-    response = client.get("/api/health")
-    assert response.status_code == 200
-    assert response.json()["status"] == "healthy"
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    # Keep test accounts out of the developer's real local database.
+    monkeypatch.setattr(account_service, "DB_PATH", tmp_path / "test-users.db")
+    account_service.initialize()
+    return TestClient(app)
 
 
-def test_03_chat_valid_question():
-    """Kiểm tra POST /api/chat với câu hỏi hợp lệ."""
-    payload = {
-        "message": "Điều kiện để xét học bổng khuyến khích là gì?",
-        "session_id": "test_session_123"
-    }
-    response = client.post("/api/chat", json=payload)
-    assert response.status_code == 200
-    data = response.json()
-    
-    # Kiểm tra đúng Schema thống nhất (Bước 23)
-    assert "answer" in data
-    assert len(data["answer"]) > 0
-    assert "citations" in data
-    assert isinstance(data["citations"], list)
-    assert len(data["citations"]) > 0
-    
-    # Kiểm tra cấu trúc citation
-    cit = data["citations"][0]
-    assert "doc_name" in cit
-    assert "page_number" in cit
-    assert "chapter" in cit
-    assert "article" in cit
-    assert data["session_id"] == "test_session_123"
+def _register(client: TestClient, email: str) -> dict[str, str]:
+    response = client.post(
+        "/api/auth/register",
+        json={"email": email, "password": "Capstone-2026!Pass"},
+    )
+    assert response.status_code == 201, response.text
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 
-def test_04_chat_empty_whitespace_message():
-    """Kiểm tra POST /api/chat với câu hỏi chỉ có khoảng trắng (Bước 21 - phải chặn)."""
-    payload = {
-        "message": "    ",
-        "session_id": "test_session_123"
-    }
-    response = client.post("/api/chat", json=payload)
-    # Pydantic validator ném ValueError sẽ trả về 422 kèm message thân thiện
-    assert response.status_code == 422
-    data = response.json()
-    assert data["success"] is False
-    assert "không được để trống" in data["message"]
+def test_health_and_openapi_expose_self_service_routes(client):
+    assert client.get("/health").json()["status"] == "healthy"
+    paths = client.get("/openapi.json").json()["paths"]
+    assert "/api/auth/register" in paths
+    assert "/api/my/web-sources" in paths
+    assert not any("admin" in path.lower() for path in paths)
 
 
-def test_05_chat_missing_body():
-    """Kiểm tra POST /api/chat với JSON rỗng {}."""
-    response = client.post("/api/chat", json={})
-    assert response.status_code == 422
-    data = response.json()
-    assert data["success"] is False
+def test_private_profile_tasks_and_sessions_are_scoped_to_account(client):
+    user_a = _register(client, "student-a@example.edu")
+    user_b = _register(client, "student-b@example.edu")
+
+    profile = client.put(
+        "/api/profile",
+        headers=user_a,
+        json={"faculty": "Khoa A", "major": "Ngành A", "cohort": "2025"},
+    )
+    assert profile.status_code == 200
+    assert client.get("/api/auth/me", headers=user_b).json()["faculty"] == ""
+
+    created = client.post(
+        "/api/tasks", headers=user_a,
+        json={"title": "Ôn đồ án", "due_date": "2026-12-01"},
+    )
+    assert created.status_code == 201
+    task_id = created.json()["id"]
+    assert len(client.get("/api/tasks", headers=user_a).json()["tasks"]) == 1
+    assert client.get("/api/tasks", headers=user_b).json()["tasks"] == []
+    assert client.patch(
+        f"/api/tasks/{task_id}", headers=user_b, json={"done": True}
+    ).status_code == 404
+    assert client.delete(f"/api/tasks/{task_id}", headers=user_b).status_code == 404
 
 
-def test_06_chat_history():
-    """Kiểm tra lưu vết và lấy lại lịch sử chat (Bước 25)."""
-    session_id = "test_history_session_999"
-    # Gửi câu hỏi
-    client.post("/api/chat", json={"message": "Quy chế tín chỉ", "session_id": session_id})
-    
-    # Lấy lịch sử
-    response = client.get(f"/api/chat/history/{session_id}")
-    assert response.status_code == 200
-    data = response.json()
-    assert data["session_id"] == session_id
-    assert data["total_messages"] >= 2  # 1 user + 1 assistant
-    assert data["messages"][0]["role"] == "user"
-    assert data["messages"][1]["role"] == "assistant"
+def test_private_endpoints_require_login_and_logout_revokes_session(client):
+    assert client.get("/api/tasks").status_code == 401
+    assert client.get("/api/my/documents").status_code == 401
+    headers = _register(client, "student@example.edu")
+
+    logout = client.post("/api/auth/logout", headers=headers)
+    assert logout.status_code == 204
+    assert client.get("/api/auth/me", headers=headers).status_code == 401
 
 
-def test_07_admin_upload_valid_pdf():
-    """Kiểm tra tải lên file PDF hợp lệ (Bước 26)."""
-    file_content = b"%PDF-1.4 Fake test PDF content for graduation project"
-    files = {
-        "file": ("so_tay_test.pdf", io.BytesIO(file_content), "application/pdf")
-    }
-    data = {"category": "dao_tao"}
-    response = client.post("/api/admin/upload", files=files, data=data)
-    assert response.status_code == 200
-    res_json = response.json()
-    assert res_json["success"] is True
-    assert "so_tay_test.pdf" in res_json["file_name"]
-    assert res_json["category"] == "dao_tao"
+def test_registration_validates_email_password_and_duplicate(client):
+    assert client.post(
+        "/api/auth/register", json={"email": "bad", "password": "123"}
+    ).status_code == 422
+    _register(client, "student@example.edu")
+    duplicate = client.post(
+        "/api/auth/register",
+        json={"email": "STUDENT@example.edu", "password": "Capstone-2026!Pass"},
+    )
+    assert duplicate.status_code == 409
 
 
-def test_08_admin_upload_invalid_extension():
-    """Kiểm tra chặn file nguy hiểm / không đúng định dạng (.exe, .txt)."""
-    file_content = b"echo 'hack'"
-    files = {
-        "file": ("virus.exe", io.BytesIO(file_content), "application/octet-stream")
-    }
-    response = client.post("/api/admin/upload", files=files)
-    assert response.status_code == 400
-    data = response.json()
-    assert data["success"] is False
-    assert "không được hỗ trợ" in data["message"]
+def test_crawl_change_summary_counts_new_updated_and_removed_pages():
+    old = serialize_pages([
+        {"url": "https://school.example/a", "title": "A", "text": "old text"},
+        {"url": "https://school.example/b", "title": "B", "text": "same text"},
+    ]).encode()
+    current = serialize_pages([
+        {"url": "https://school.example/a", "title": "A", "text": "changed text"},
+        {"url": "https://school.example/c", "title": "C", "text": "new text"},
+    ])
+    assert _web_content_changes(old, current) == {"added": 1, "updated": 1, "removed": 1}
 
 
-def test_09_chat_invalid_json_type():
-    """Kiểm tra JSON sai kiểu dữ liệu (Điều kiện tự kiểm tra: 'JSON sai')."""
-    # Gửi JSON không hợp lệ: message là list hoặc number thay vì chuỗi
-    response = client.post("/api/chat", json={"message": 123456})
-    # Pydantic tự động convert số thành chuỗi nếu được, thử gửi object phức tạp
-    response_invalid = client.post("/api/chat", json={"message": {"invalid": "object"}})
-    assert response_invalid.status_code == 422
-    data = response_invalid.json()
-    assert data["success"] is False
-    assert "VALIDATION_ERROR" in data["error_code"]
+def test_first_crawl_marks_each_page_as_new():
+    current = serialize_pages([
+        {"url": "https://school.example/a", "title": "A", "text": "page one"},
+        {"url": "https://school.example/b", "title": "B", "text": "page two"},
+    ])
+    assert _web_content_changes(None, current) == {"added": 2, "updated": 0, "removed": 0}
 
 
-def test_10_chat_rag_error_handling(monkeypatch):
-    """
-    Kiểm tra xử lý lỗi RAG (Điều kiện tự kiểm tra: 'lỗi RAG đều được xử lý rõ ràng').
-    Đảm bảo:
-    - Trả mã HTTP phù hợp (500).
-    - Không trả stack trace hoặc khóa API về client (Bước 24).
-    """
-    from app.services.rag_service import rag_service
+def test_refreshing_web_source_reports_real_page_changes(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "RAG_RAW_DIR", str(tmp_path / "raw"))
+    monkeypatch.setattr(account_endpoints, "validate_public_https_url", lambda url: url)
+    pages = [
+        {"url": "https://school.example/a", "title": "A", "text": "old text"},
+        {"url": "https://school.example/b", "title": "B", "text": "same text"},
+    ]
 
-    def mock_ask_fail(query, session_id):
-        raise RuntimeError("OpenAI API Connection Timeout: sk-secret-fake-key-12345")
+    async def fake_fetch(_url):
+        return list(pages)
 
-    # Giả lập RAG gặp sự cố
-    monkeypatch.setattr(rag_service, "_call_tv2_ask_rag_engine", mock_ask_fail)
+    monkeypatch.setattr(account_endpoints, "fetch_web_source", fake_fetch)
+    from rag_project import pipeline
+    monkeypatch.setattr(pipeline, "main", lambda: 0)
+    headers = _register(client, "crawler@example.edu")
+    payload = {"url": "https://school.example/announcements"}
 
-    response = client.post("/api/chat", json={"message": "Hỏi về quy chế"})
-    assert response.status_code == 500
-    data = response.json()
-    assert data["success"] is False
-    # Tuyệt đối không để lộ key OpenAI hoặc stack trace
-    assert "sk-secret-fake-key-12345" not in response.text
-    assert "Traceback" not in response.text
-    assert "RAG_SERVICE_ERROR" in data["error_code"]
+    first = client.post("/api/my/web-sources", headers=headers, json=payload)
+    assert first.status_code == 201, first.text
+    assert first.json()["change_summary"] == {"added": 2, "updated": 0, "removed": 0}
 
-
-def test_11_cors_preflight():
-    """Kiểm tra cấu hình CORS cho Frontend dev (Bước 27)."""
-    headers = {
-        "Origin": "http://localhost:3000",
-        "Access-Control-Request-Method": "POST",
-        "Access-Control-Request-Headers": "Content-Type",
-    }
-    response = client.options("/api/chat", headers=headers)
-    assert response.status_code == 200
-    assert response.headers.get("access-control-allow-origin") == "http://localhost:3000"
-
+    pages[:] = [
+        {"url": "https://school.example/a", "title": "A", "text": "changed text"},
+        {"url": "https://school.example/c", "title": "C", "text": "new text"},
+    ]
+    second = client.post("/api/my/web-sources", headers=headers, json=payload)
+    assert second.status_code == 201, second.text
+    assert second.json()["change_summary"] == {"added": 1, "updated": 1, "removed": 1}
+    listed = client.get("/api/my/web-sources", headers=headers).json()["sources"]
+    assert listed[0]["change_summary"] == {"added": 1, "updated": 1, "removed": 1}

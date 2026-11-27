@@ -40,7 +40,7 @@ pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-Mở `backend/.env`, đặt `ADMIN_API_TOKEN` thành một chuỗi bí mật riêng. Có thể giữ các thiết lập local mặc định nếu API chạy ở cổng 8000. Không chia sẻ file `.env` hoặc commit file này lên Git.
+Mở `backend/.env`, giữ thiết lập local mặc định nếu API chạy ở cổng 8000. Không chia sẻ file `.env` hoặc commit file này lên Git.
 
 ### 2. Cấu hình Ollama
 
@@ -63,8 +63,8 @@ LLM_MODEL=qwen2.5:7b
 QUERY_ORCHESTRATOR_ENABLED=false
 TOP_K=5
 ANSWER_CONTEXT_CHUNKS=5
-LLM_NUM_CTX=8192
-ANSWER_MAX_TOKENS=600
+LLM_NUM_CTX=4096
+ANSWER_MAX_TOKENS=900
 OLLAMA_KEEP_ALIVE=30m
 ```
 
@@ -99,18 +99,15 @@ npm install
 npm run dev
 ```
 
-Mặc định giao diện ở <http://localhost:5173> và gọi API tại `http://127.0.0.1:8000`. Có thể đổi địa chỉ bằng `VITE_API_BASE_URL` trong `frontend/.env`. `VITE_DEMO_MODE=false` gọi backend thật; đặt `true` chỉ để xem phản hồi demo, không dùng dữ liệu RAG thật.
+Mặc định giao diện ở <http://localhost:5173> và gọi API tại `http://127.0.0.1:8000`. Có thể đổi địa chỉ bằng `VITE_API_BASE_URL` trong `frontend/.env`.
 
-## Quản lý tài liệu
+## Không gian sinh viên
 
-Trang người dùng có chat và mục **Đọc tài liệu PDF** để mở tài liệu gốc, đối chiếu và tự kiểm tra câu trả lời. Nguồn PDF trong câu trả lời có liên kết mở thẳng đến trang được trích dẫn. Mở riêng <http://localhost:5173/admin> để vào trang quản trị và nhập `ADMIN_API_TOKEN` từ `backend/.env`. Trang quản trị có thao tác thêm PDF/DOCX, thay một file hiện hành bằng file mới, xóa khỏi kho đang dùng và cập nhật kho tài liệu. Khi xóa, giao diện yêu cầu xác nhận; file được chuyển vào kho lưu trữ và chỉ mục được dựng lại. Các endpoint quản trị yêu cầu token; không đặt token trong frontend hoặc đưa token vào tài liệu công khai.
+Mỗi sinh viên đăng ký tài khoản và tự quản lý **Không gian của tôi**: hồ sơ khoa/ngành/khóa, việc cần làm, tài liệu PDF/DOCX riêng và các trang web học vụ riêng. Tài liệu riêng chỉ được truy xuất cho đúng tài khoản. Mục **Tài liệu trường** để đọc kho tài liệu chung.
 
-- **Thêm tài liệu:** tải file mới lên kho rồi cập nhật chỉ mục.
-- **Thay tài liệu:** chọn bản hiện hành cần thay; bản cũ được lưu trữ và chỉ mục tự dựng lại.
-- **Xóa tài liệu:** bấm **Xóa** cạnh file và xác nhận. File được gỡ khỏi kho đang dùng, lưu bản sao trong `backend/data/archive` và dựng lại chỉ mục để chatbot không truy xuất file đó nữa.
-- **Thay tài liệu:** chọn file hiện hành trong danh sách, tải file PDF/DOCX mới. Bản cũ được lưu vào `backend/data/archive`; hệ thống tự cập nhật chỉ mục sau khi thay.
+Trong **Không gian của tôi**, thêm một URL HTTPS công khai để lấy trang đó, các trang liên kết cùng website (tối đa 20 trang, độ sâu 2) và tối đa 5 PDF được liên kết (20 MB mỗi file), rồi lập chỉ mục vào kho riêng của tài khoản. Crawler kiểm tra `robots.txt` và bỏ qua trang bị chặn. PDF scan chưa OCR được. Có thể gắn phạm vi khoa/ngành/khóa để giới hạn theo hồ sơ; để trống nếu không cần lọc thêm. Không còn màn hình quản trị riêng.
 
-Khi có nhiều tài liệu mới, có thể tải lần lượt rồi bấm **Cập nhật kho** một lần. Khi thay một file, chọn đúng tài liệu cũ; bản cũ được lưu trữ và index được dựng lại ngay. Có thể đặt nguồn tài liệu ở vị trí khác bằng `RAG_RAW_DIR` trong `backend/.env`. Chưa có crawler/lịch tự đồng bộ vì cần cấu hình URL/API nguồn chính thức.
+Hướng dẫn chi tiết: [`docs/HUONG_DAN_BAN_CA_NHAN.md`](docs/HUONG_DAN_BAN_CA_NHAN.md).
 
 ## Cấu hình thường dùng
 
@@ -123,9 +120,7 @@ Khi có nhiều tài liệu mới, có thể tải lần lượt rồi bấm **C
 | `EMBEDDING_MODEL`, `TOP_K`, `ANSWER_CONTEXT_CHUNKS` | `backend/.env` | Model embedding, số đoạn truy xuất và số đoạn đưa vào model trả lời |
 | `LLM_BASE_URL`, `LLM_MODEL`, `QUERY_ORCHESTRATOR_ENABLED`, `ORCHESTRATOR_MODEL`, `LLM_TIMEOUT` | `backend/.env` | Ollama local, model trả lời, bật/tắt bước điều phối tùy chọn và timeout |
 | `LLM_NUM_CTX`, `ANSWER_MAX_TOKENS`, `OLLAMA_KEEP_ALIVE` | `backend/.env` | Kích thước ngữ cảnh, độ dài tối đa câu trả lời và thời gian giữ model trong bộ nhớ |
-| `ADMIN_API_TOKEN` | `backend/.env` | Token bảo vệ API quản trị tài liệu |
 | `VITE_API_BASE_URL` | `frontend/.env` | Địa chỉ backend mà frontend gọi |
-| `VITE_DEMO_MODE` | `frontend/.env` | Bật/tắt dữ liệu demo; để `false` khi dùng RAG thật |
 
 Giữ Ollama ở địa chỉ loopback (`localhost` hoặc `127.0.0.1`); backend từ chối endpoint LLM ngoài máy local. Khi đổi model embedding, cần chạy lại pipeline để tái tạo vector index bằng model đó.
 
@@ -135,7 +130,7 @@ Giữ Ollama ở địa chỉ loopback (`localhost` hoặc `127.0.0.1`); backend
 - Golden Dataset là **dữ liệu đánh giá**, không phải training dataset. RAG không cần fine-tuning để trả lời từ tài liệu.
 - Prompt có ví dụ mẫu về câu trả lời grounded và từ chối khi thiếu chứng cứ. Đây là few-shot hướng dẫn hành vi, không phải câu trả lời chuẩn đã được nhóm cross-review.
 - Chưa có accuracy end-to-end được chấm đầy đủ. Cần chạy answer-quality trên dataset đã cross-review rồi người đánh giá chấm answer correctness, completeness, groundedness, citation và refusal. `confidence_score` không thay thế các chỉ số đó.
-- Chưa có benchmark so sánh nhiều model sinh câu trả lời hoặc nhiều embedding trên cùng corpus; cũng chưa có crawler vì chưa cấu hình website/API nguồn.
+- Chưa có benchmark so sánh nhiều model sinh câu trả lời hoặc nhiều embedding trên cùng corpus; chưa có benchmark riêng để đo độ bao phủ và độ chính xác trích xuất của crawler.
 - PDF scan không có lớp OCR; cần OCR hóa trước khi nạp, nếu không pipeline có thể không trích được nội dung.
 
 ## Kiểm tra nhanh và xử lý lỗi
@@ -146,13 +141,12 @@ Giữ Ollama ở địa chỉ loopback (`localhost` hoặc `127.0.0.1`); backend
 - **Chat báo Ollama/model chưa sẵn sàng:** kiểm tra Ollama đang chạy, `LLM_MODEL` có tồn tại (`ollama list`) và tải model bằng `ollama pull <tên-model>`.
 - **Lỗi embedding/offline:** tải model embedding khi máy có mạng; backend chủ động bật chế độ chỉ dùng model đã cache.
 - **Không tìm thấy căn cứ:** kiểm tra file trong `backend/data/raw`, định dạng PDF/DOCX và chạy lại `python -m rag_project.pipeline` từ `backend/`.
-- **Không truy cập được trang quản trị:** kiểm tra `ADMIN_API_TOKEN` trong `backend/.env` và nhập đúng token trên giao diện.
 
 ## Cấu trúc thư mục
 
 ```text
-frontend/                 React, Vite và giao diện chat/quản trị
-backend/app/              FastAPI, API chat, upload và quản trị tài liệu
+frontend/                 React, Vite và giao diện trợ lý học vụ cá nhân
+backend/app/              FastAPI, API chat, tài khoản và dữ liệu theo người dùng
 backend/rag_project/      Trích xuất, chia chunks, lập chỉ mục và truy xuất RAG
 backend/data/raw/         Tài liệu nguồn PDF/DOCX
 backend/data/processed/   Chunks, chỉ mục BM25 và manifest
@@ -169,3 +163,11 @@ start.ps1                 Cài phần thiếu, kiểm tra index, mở API và fr
 - Kết quả benchmark, hướng dẫn và giới hạn đánh giá: [`docs/evaluation/README.md`](docs/evaluation/README.md).
 
 Chat chỉ dựa trên các đoạn được truy xuất; nếu không tìm được căn cứ phù hợp, hệ thống trả lời rằng tài liệu hiện có chưa cung cấp thông tin. `confidence_score` là điểm retrieval nội bộ, không phải xác suất câu trả lời đúng đã hiệu chuẩn. Lịch sử phiên backend lưu trong bộ nhớ tiến trình; frontend lưu lịch sử trên trình duyệt.
+
+## Không gian sinh viên cá nhân
+
+Ứng dụng có đăng ký/đăng nhập riêng, hồ sơ khoa/ngành/khóa, danh sách việc cần làm và kho PDF/DOCX riêng theo tài khoản. Tài liệu riêng được lọc ở backend trước khi đưa vào câu trả lời; endpoint đọc PDF công khai không trả file riêng của sinh viên. Chat vẫn dùng kho học vụ chung bên cạnh tài liệu cá nhân.
+
+Mỗi người dùng có thể nhập URL HTTPS của trang học vụ công khai trong **Không gian của tôi**; hệ thống kiểm tra `robots.txt`, chỉ lấy trang đó và không tự thu thập liên kết con. Cổng sinh viên có đăng nhập chưa được tích hợp.
+
+Hướng dẫn sử dụng phần cá nhân và website: [`docs/HUONG_DAN_BAN_CA_NHAN.md`](docs/HUONG_DAN_BAN_CA_NHAN.md).

@@ -28,7 +28,7 @@ else:
 
 
 class RAGService:
-    def ask(self, query: str, session_id: str) -> Dict[str, Any]:
+    def ask(self, query: str, session_id: str, audience: Dict[str, str] | None = None) -> Dict[str, Any]:
         if _IMPORT_ERROR is not None:
             raise RAGServiceException(
                 "RAG chưa sẵn sàng. Hãy cài các thư viện trong backend/requirements.txt."
@@ -44,7 +44,7 @@ class RAGService:
             }
 
         try:
-            result = ask_rag(query)
+            result = ask_rag(query, audience=audience)
         except Exception as exc:
             raise RAGServiceException("Hệ thống tri thức AI tạm thời không phản hồi.") from exc
 
@@ -57,12 +57,15 @@ class RAGService:
 
         citations: List[CitationItem] = []
         for citation in result.get("citations", []):
-            doc_name = citation.get("doc_name")
+            doc_name = citation.get("title") or citation.get("doc_name")
             if not doc_name:
                 continue
             citations.append(
                 CitationItem(
                     doc_name=str(doc_name),
+                    file_name=citation.get("doc_name") if citation.get("user_id") is not None else None,
+                    url=citation.get("source_url"),
+                    is_private=citation.get("user_id") is not None,
                     page_number=citation.get("page_number"),
                     chapter=citation.get("chapter"),
                     article=citation.get("article"),

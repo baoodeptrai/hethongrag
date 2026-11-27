@@ -1,5 +1,5 @@
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
-const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === "true";
+const ACCOUNT_TOKEN_KEY = "uniassist-account-token-v1";
 function firstDefined(...values) {
   return values.find((value) => value !== undefined && value !== null && value !== "");
 }
@@ -23,7 +23,9 @@ function normalizeCitation(item, index) {
   return {
     id: firstDefined(item.id, item.chunk_id, `${docName || "source"}-${index}`),
     doc_name: docName || "Tài liệu tham khảo",
+    file_name: item.file_name || null,
     url: typeof url === "string" ? url : null,
+    is_private: Boolean(item.is_private),
     page_number: page ?? null,
     chapter: chapter ?? null,
     article: article ?? null,
@@ -65,21 +67,15 @@ export function normalizeChatResponse(data) {
 }
 
 export async function sendChatMessage({ message, sessionId, signal }) {
-  if (DEMO_MODE) {
-    await new Promise((resolve) => setTimeout(resolve, 700));
-    return {
-      answer: "Đây là chế độ demo của Frontend. Chưa có câu trả lời nào được truy xuất từ tài liệu thật. Khi Backend RAG sẵn sàng, hãy đặt VITE_DEMO_MODE=false và cấu hình đúng API.",
-      citations: [],
-      insufficientEvidence: true,
-      demo: true,
-    };
-  }
-
   let response;
   try {
+    const token = localStorage.getItem(ACCOUNT_TOKEN_KEY);
     response = await fetch(`${API_BASE_URL}/api/chat`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: {
+        "Content-Type": "application/json", Accept: "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       body: JSON.stringify({ message, session_id: sessionId }),
       signal,
     });
@@ -106,11 +102,7 @@ export async function sendChatMessage({ message, sessionId, signal }) {
     throw new Error("Backend không trả về JSON. Cần kiểm tra định dạng phản hồi API.");
   }
 
-  return { ...normalizeChatResponse(payload), demo: false };
-}
-
-export function isDemoMode() {
-  return DEMO_MODE;
+  return normalizeChatResponse(payload);
 }
 
 export async function getPublicPdfDocuments() {

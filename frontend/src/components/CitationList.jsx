@@ -1,4 +1,5 @@
 import { getPublicPdfUrl } from "../services/chatService";
+import { ACCOUNT_TOKEN_KEY, openMyPdf } from "../services/accountService";
 
 export default function CitationList({ citations = [] }) {
   if (!citations.length) return null;
@@ -33,7 +34,8 @@ export default function CitationList({ citations = [] }) {
                     Mở tài liệu ↗
                   </a>
                 )}
-                {pdfUrl && <a href={pdfUrl} target="_blank" rel="noreferrer">Mở PDF tại trang trích dẫn ↗</a>}
+                {pdfUrl && citation.is_private && citation.file_name?.toLowerCase().endsWith(".pdf") && <button className="citation-open-button" type="button" onClick={() => openMyPdf(localStorage.getItem(ACCOUNT_TOKEN_KEY), citation.file_name).catch(() => {})}>Mở tài liệu riêng ↗</button>}
+                {pdfUrl && !citation.is_private && <a href={pdfUrl} target="_blank" rel="noreferrer">Mở PDF tại trang trích dẫn ↗</a>}
               </div>
             </article>
           );

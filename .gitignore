@@ -26,3 +26,6 @@ dist-ssr
 # Environment files contain local settings and secrets.
 **/.env
 !**/.env.example
+backend/data/users.db
+backend/data/users.db-shm
+backend/data/users.db-wal

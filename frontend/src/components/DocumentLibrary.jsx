@@ -27,11 +27,11 @@ export default function DocumentLibrary() {
   const current = documents.find((item) => item.file_name === selected);
   return (
     <section className="reader-page">
-      <div className="reader-heading"><div><span className="admin-eyebrow">TÀI LIỆU THAM KHẢO</span><h2>Đọc và tự kiểm tra nguồn</h2><p>Mở tài liệu gốc để đối chiếu nội dung với câu trả lời của trợ lý.</p></div>
+      <div className="reader-heading"><div><span className="reader-eyebrow">TÀI LIỆU THAM KHẢO</span><h2>Đọc và tự kiểm tra nguồn</h2><p>Mở tài liệu gốc để đối chiếu nội dung với câu trả lời của trợ lý.</p></div>
         {current && <a className="secondary-button reader-open-link" href={getPublicPdfUrl(current.file_name)} target="_blank" rel="noreferrer">Mở PDF riêng</a>}
       </div>
-      {error && <div className="admin-alert error">{error}</div>}
-      {loading ? <div className="admin-empty">Đang tải danh sách PDF…</div> : documents.length === 0 ? <div className="admin-empty">Chưa có file PDF trong kho tài liệu.</div> : (
+      {error && <div className="reader-error">{error}</div>}
+      {loading ? <div className="reader-empty">Đang tải danh sách PDF…</div> : documents.length === 0 ? <div className="reader-empty">Chưa có file PDF trong kho tài liệu.</div> : (
         <div className="reader-layout">
           <aside className="reader-list" aria-label="Danh sách file PDF">
             {documents.map((doc) => <button className={`reader-file ${selected === doc.file_name ? "selected" : ""}`} type="button" key={doc.file_name} onClick={() => setSelected(doc.file_name)}><span>▤</span><span><strong>{doc.file_name}</strong><small>{formatSize(doc.size_bytes)}</small></span></button>)}
